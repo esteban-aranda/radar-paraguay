@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="es"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Tiempo Paraguay</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.css">
+<style>
+html,body{margin:0;height:100%;background:#111;font-family:system-ui,sans-serif}
+#map{position:absolute;inset:0}
+#bar{position:absolute;z-index:1000;top:8px;left:50%;transform:translateX(-50%);background:#000c;color:#fff;
+padding:8px 12px;border-radius:10px;display:flex;gap:8px;align-items:center;font-size:14px;flex-wrap:wrap;justify-content:center;max-width:94vw}
+button{font-size:14px;padding:4px 10px;border-radius:6px;border:0;cursor:pointer}
+button.on{background:#3b82f6;color:#fff}
+#t{min-width:170px;text-align:center;font-weight:600}
+#prog{width:130px}
+#msg{position:absolute;z-index:1000;bottom:22px;left:8px;background:#000b;color:#fff;padding:6px 10px;border-radius:8px;font-size:12px;max-width:80vw}
+</style></head><body>
+<div id="map"></div>
+<div id="bar">
+ <button id="m_sat" class="on">Satélite (nubes)</button><button id="m_rad">Radar</button>
+ <button id="pp">⏸</button><span id="t">cargando…</span>
+ <input id="prog" type="range" min="0" value="0"><button id="rf">↻</button>
+</div>
+<div id="msg"></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.js"></script>
+<script>
+const map=L.map('map').setView([-25,-57.5],6);
+L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}',{maxZoom:9,attribution:'© Esri · NASA GIBS (GOES-East) · RainViewer'}).addTo(map);
+L.circleMarker([-23.4,-57.43],{radius:7,color:'#fff',fillColor:'#f33',fillOpacity:1,pane:'markerPane'}).addTo(map).bindTooltip('Concepción',{permanent:true,direction:'right'});
+const $=id=>document.getElementById(id), t=$('t'), prog=$('prog'), msg=$('msg');
+let mode='sat',frames=[],layers=[],idx=0,playing=true,timer=null,token=0;
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+const GIBS=(time)=>`https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/GOES-East_ABI_Band13_Clean_Infrared/default/${time}/GoogleMapsCompatible_Level6/{z}/{y}/{x}.png`;
+const iso=ms=>new Date(ms).toISOString().slice(0,19)+'Z';
+
+async function getFrames(){
+ if(mode==='sat'){
+  // buscar el cuadro más reciente que ya exista
+  let ms=Math.floor((Date.now()-15*60000)/600000)*600000, latest=null;
+  for(let i=0;i<12;i++){
+   const u=GIBS(iso(ms)).replace('{z}',5).replace('{y}',9).replace('{x}',10);
+   try{const r=await fetch(u);if(r.ok){latest=ms;break}}catch(e){}
+   ms-=600000;
+  }
+  if(latest===null)throw new Error('sin cuadros de satélite');
+  const n=18; // ~3 horas
+  return Array.from({length:n},(_,k)=>{const m=latest-(n-1-k)*600000;return{time:m/1000,url:GIBS(iso(m)),opts:{maxNativeZoom:6,maxZoom:9,opacity:0}}});
+ }
+ const j=await (await fetch('https://api.rainviewer.com/public/weather-maps.json')).json();
+ return [...j.radar.past,...(j.radar.nowcast||[])].map(f=>({time:f.time,url:j.host+f.path+'/512/{z}/{x}/{y}/2/1_1.png',opts:{tileSize:512,zoomOffset:-1,maxNativeZoom:7,maxZoom:9,opacity:0}}));
+}
+async function load(){
+ const my=++token; clearInterval(timer);
+ layers.forEach(l=>map.removeLayer(l)); layers=[]; frames=[];
+ t.textContent='buscando datos…';
+ msg.textContent = mode==='sat'
+  ? 'Satélite infrarrojo: blanco/celeste/rojo = nubes muy altas y frías = tormentas. Cuadros cada 10 min, demora ~20 min.'
+  : 'Radar: cobertura limitada fuera de Brasil, puede verse vacío sobre Paraguay/Argentina y tiene demora de ~1-2 h.';
+ try{frames=await getFrames()}catch(e){t.textContent='error: '+e.message;return}
+ prog.max=frames.length-1;
+ for(let k=0;k<frames.length;k++){
+  if(my!==token)return;
+  t.textContent=`cargando ${k+1}/${frames.length}…`;
+  const l=L.tileLayer(frames[k].url,{...frames[k].opts,zIndex:5});
+  l.addTo(map);layers.push(l);
+  await new Promise(r=>{let d=false;const f=()=>{if(!d){d=true;r()}};l.once('load',f);setTimeout(f,3000)});
+  await sleep(mode==='rad'?300:30);
+ }
+ if(my!==token)return;
+ idx=frames.length-1; show(idx); play();
+}
+function show(i){
+ layers.forEach((l,k)=>l.setOpacity(k===i?(mode==='sat'?0.7:0.8):0)); idx=i; prog.value=i;
+ const d=new Date(frames[i].time*1000);
+ const s=d.toLocaleString('es-PY',{timeZone:'America/Asuncion',weekday:'short',hour:'2-digit',minute:'2-digit'});
+ const ago=Math.round((Date.now()/1000-frames[i].time)/60);
+ t.textContent=s+(ago>0?` (hace ${ago} min)`:' (pronóstico)');
+}
+function play(){clearInterval(timer);timer=setInterval(()=>{if(playing)show((idx+1)%frames.length)},idx===frames.length-1?700:500)}
+function setMode(m){mode=m;$('m_sat').className=m==='sat'?'on':'';$('m_rad').className=m==='rad'?'on':'';load()}
+$('m_sat').onclick=()=>setMode('sat'); $('m_rad').onclick=()=>setMode('rad');
+$('pp').onclick=e=>{playing=!playing;e.target.textContent=playing?'⏸':'▶'};
+prog.oninput=()=>{playing=false;$('pp').textContent='▶';show(+prog.value)};
+$('rf').onclick=load;
+setInterval(load,600000);
+load();
+</script></body></html>
